@@ -1,29 +1,52 @@
-# Greek wildfires from space: before the 2023 Evros fire
+# Greek wildfires from space
 
-Was the vegetation already drier before the 2023 Evros (Dadia) wildfire, the largest fire recorded in the EU?
-This first part compares summer 2023 with 2020–2022 over the area that later burned, using
-Sentinel-2 (canopy water and greenness) and ERA5-Land (weather and soil moisture).
+This repository studies large forest fires in Greece with satellite and reanalysis data,
+before and after the fire: how vegetation water stress builds up in the weeks before ignition,
+and how the burned area can be mapped afterwards, with attention to evaluation, uncertainty and interpretability.
+
+## Aims
+
+- Track pre-fire vegetation water stress with Sentinel-2, ERA5-Land and SMAP, and compare it across fires and years.
+- Map burned areas in post-fire Sentinel-2 images with a deep-learning segmentation model (PyTorch).
+- Quantify the uncertainty of the burned-area maps and explain what drives the model's predictions.
+- Evaluate all results against independent data, such as the official Copernicus EMS fire outlines,
+  including fires the model has not seen.
+- Present the results on an interactive web map.
 
 ## Data
 
 | Source | Use | Access |
 |---|---|---|
-| Copernicus EMS **EMSN166** | Burned-area outline of the 2023 fire (study area) | [mapping.emergency.copernicus.eu](https://mapping.emergency.copernicus.eu/activations/EMSN166/) |
-| Copernicus EMS **EMSR605** | July 2022 fire, removed from the study area | [mapping.emergency.copernicus.eu](https://mapping.emergency.copernicus.eu/activations/EMSR605/) |
+| Copernicus EMS (e.g. EMSN166, EMSR605) | Official burned-area outlines and damage grades | [mapping.emergency.copernicus.eu](https://mapping.emergency.copernicus.eu/) |
 | Sentinel-2 L2A | NDMI (canopy water), NDVI (greenness), 20 m | Microsoft Planetary Computer STAC |
 | ERA5-Land | Temperature, dewpoint, soil moisture, rain, ~9 km | Copernicus Climate Data Store |
 
-Study area: 90,742 ha (EMSN166 outline minus the 2022 burn). Period: 1 May – 18 August, the day before ignition.
+## Reproduce
 
-## Method
+Requires [uv](https://docs.astral.sh/uv/) and a free CDS account (API key in `~/.cdsapirc`).
+Download EMSN166 and EMSR605 into `data/raw/`, then:
 
-- **Sentinel-2:** for each date, mask clouds and shadows with the scene classification layer (SCL),
-  then average NDMI and NDVI over the study area. Only dates that cover the whole area are compared;
-  on single-tile dates only the eastern part is visible and its NDMI is systematically lower.
-- **ERA5-Land:** values at 12:00 UTC (15:00 local), averaged over the 13 cells inside the area.
-  Vapour pressure deficit (VPD) is computed from temperature and dewpoint.
+```
+uv sync
+uv run scripts/s2_timeseries.py --aoi <EMSN166 WildfireDEL geojson> --exclude <EMSR605 observedEventA json>
+uv run scripts/era5_land.py     --aoi <same> --exclude <same>
+uv run scripts/plot_prefire.py
+uv run scripts/ndmi_anomaly.py  --aoi <same> --exclude <same> --severity <EMSN166 WildfireGRA_dNBR geojson>
+```
 
 ## Results
+
+### Evros 2023: before the fire
+
+Was the vegetation already drier before the 2023 Evros (Dadia) wildfire, the largest fire recorded in the EU?
+Summer 2023 is compared with 2020–2022 over the area that later burned: the EMSN166 outline minus the July 2022 fire
+(EMSR605), 90,742 ha, from 1 May to 18 August, the day before ignition.
+
+- **Sentinel-2:** clouds and shadows masked with the scene classification layer (SCL); NDMI and NDVI averaged over the area.
+  Only dates covering the whole area are compared; on single-tile dates only the eastern part is visible
+  and its NDMI is systematically lower.
+- **ERA5-Land:** values at 12:00 UTC (15:00 local), averaged over the 13 cells inside the area;
+  vapour pressure deficit (VPD) from temperature and dewpoint.
 
 ![NDMI and NDVI](reports/figures/prefire_ndmi_ndvi.png)
 ![ERA5-Land](reports/figures/prefire_era5.png)
@@ -43,24 +66,29 @@ Means for 10 July – 18 August ([prefire_summary.csv](reports/prefire_summary.c
 - Overall, the 2023 weather was not more extreme than 2020–2022: VPD, soil moisture and rain are within the range
   of the other years, and 2021 had a longer heatwave with higher NDMI. Weather alone does not explain the difference.
 
-## Limitations
+**Where was it drier, and did it burn more severely there?** Per pixel, the median NDMI of 10 July – 18 August 2023
+minus the mean of the same composite for 2020–2022, compared with the EMSN166 damage grades (from post-fire dNBR).
+
+![NDMI anomaly map](reports/figures/ndmi_anomaly_map.png)
+
+| EMSN166 damage grade | Pixels (20 m) | Mean NDMI anomaly | Share of pixels drier than 2020–22 |
+|---|---|---|---|
+| Negligible to slight | 728,702 | -0.021 | 75% |
+| Moderate | 553,616 | -0.015 | 71% |
+| High | 871,257 | -0.016 | 72% |
+| Destroyed | 114,651 | -0.011 | 72% |
+
+- About three quarters of the area was drier than in 2020–2022, in every damage grade.
+- Areas that burned more severely were **not** drier beforehand: the anomaly is similar across grades,
+  and slightly larger where damage was lowest. Pre-fire canopy dryness alone does not explain burn severity here;
+  fuel type, wind and fire behaviour, not analysed here, are likely to matter more.
+
+**Limitations**
 
 - Four summers only: 2023 is the lowest, not a statistically established anomaly.
 - 3–6 comparable Sentinel-2 dates per year in the late-summer window.
 - SCL cloud masking can miss thin clouds and smoke (e.g. 24 July 2022, during the nearby Dadia fire).
 - ERA5-Land is ~9 km, much coarser than the vegetation signal.
-
-## Reproduce
-
-Requires [uv](https://docs.astral.sh/uv/) and a free CDS account (API key in `~/.cdsapirc`).
-Download EMSN166 and EMSR605 into `data/raw/`, then:
-
-```
-uv sync
-uv run scripts/s2_timeseries.py --aoi <EMSN166 WildfireDEL geojson> --exclude <EMSR605 observedEventA json>
-uv run scripts/era5_land.py     --aoi <same> --exclude <same>
-uv run scripts/plot_prefire.py
-```
 
 Data: © European Union, Copernicus Emergency Management Service; Copernicus Sentinel-2 data;
 ERA5-Land, Copernicus Climate Change Service (C3S).
