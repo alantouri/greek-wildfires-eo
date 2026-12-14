@@ -14,8 +14,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 import fires
-
-RED, GREY = "#c8442f", "#9a9a9a"
+from style import BASE, FIRE, WINDOW, fire_label
 
 
 def add_calendar(df, year):
@@ -26,23 +25,29 @@ def add_calendar(df, year):
 
 
 def plot_panels(df, fire, panels, title, path, markers):
-    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 3.5 * len(panels)), sharex=True)
+    fig, axes = plt.subplots(len(panels), 1, figsize=(8, 2.6 * len(panels)), sharex=True)
+    start = pd.Timestamp(fire["start"])
+    w0, w1 = (pd.Timestamp(f"{fire['year']}-{d}") for d in fire["window"])
     for ax, (col, label) in zip(axes, panels):
-        for year, g in df.dropna(subset=[col]).groupby("year"):
-            color = RED if year == fire["year"] else GREY
-            ax.plot(g["day"], g[col], color=color, lw=2 if year == fire["year"] else 1.2,
-                    marker="o" if markers else None, ms=4)
-            ax.annotate(str(year), (g["day"].iloc[-1], g[col].iloc[-1]), xytext=(4, 0),
-                        textcoords="offset points", va="center", fontsize=8, color=color)
-        ax.axvline(pd.Timestamp(fire["start"]), color=RED, ls=":", lw=1)
-        ax.set_ylabel(label)
-        ax.grid(axis="y", color="#e6e6e6")
-        ax.spines[["top", "right"]].set_visible(False)
-    axes[0].set_title(title, fontsize=10, loc="left")
+        data = df.dropna(subset=[col])
+        base = sorted(y for y in data["year"].unique() if y != fire["year"])
+        ax.axvspan(w0, w1 + pd.Timedelta(days=1), color=WINDOW, lw=0)
+        for year, g in data.groupby("year"):
+            is_fire = year == fire["year"]
+            ax.plot(g["day"], g[col], color=FIRE if is_fire else BASE, lw=1.6 if is_fire else 0.5,
+                    marker="o" if markers else None, ms=2.5 if is_fire else 1.2, zorder=3 if is_fire else 2,
+                    label=str(year) if is_fire else f"{base[0]}-{base[-1]}" if year == base[0] else None)
+        ax.axvline(start, color=FIRE, lw=0.8, ls=(0, (2, 2)))
+        ax.set_title(label)
+    axes[0].text(start, 1.02, " fire starts", transform=axes[0].get_xaxis_transform(), color=FIRE, ha="center", va="bottom")
+    axes[0].text(w0, 1.02, "compared window", transform=axes[0].get_xaxis_transform(),
+                 color="#a06a45", va="bottom", fontsize=8)
+    axes[0].legend(loc="best", handlelength=1.5)
+    fig.suptitle(f"{fire_label(fire['name'])}: {title}", x=0.01, ha="left", fontsize=12, fontweight="bold")
     axes[-1].xaxis.set_major_locator(mdates.MonthLocator())
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%b"))
     fig.tight_layout()
-    fig.savefig(path, dpi=200)
+    fig.savefig(path)
     plt.close(fig)
 
 
@@ -60,8 +65,8 @@ def main():
 
     s2 = add_calendar(pd.read_csv(fire["processed"] / "s2_timeseries.csv", parse_dates=["date"]), fire["year"])
     s2 = s2[(s2["valid_fraction"] >= fires.MIN_CLEAR) & s2["year"].isin(fire["years"])].sort_values("date")
-    plot_panels(s2, fire, [("ndmi_mean", "NDMI"), ("ndvi_mean", "NDVI")],
-                "Sentinel-2, mean over the burned area", fig_dir / "prefire_ndmi_ndvi.png", markers=True)
+    plot_panels(s2, fire, [("ndmi_mean", "NDMI, vegetation moisture"), ("ndvi_mean", "NDVI, vegetation greenness")],
+                "vegetation from Sentinel-2, mean over the burned area", fig_dir / "prefire_ndmi_ndvi.png", markers=True)
     summary = in_window(s2, fire["window"]).groupby("year").agg(
         s2_dates=("ndmi_mean", "size"), ndmi=("ndmi_mean", "mean"), ndvi=("ndvi_mean", "mean"))
 
@@ -71,10 +76,10 @@ def main():
         era = era[era["year"].isin(fire["years"])]
         era["vpd_7d"] = era.groupby("year")["vpd_12utc_kpa"].transform(lambda s: s.rolling(7, min_periods=4).mean())
         era["rain_cum"] = era.groupby("year")["precip_mm"].cumsum()
-        plot_panels(era, fire, [("vpd_7d", "VPD 12 UTC, 7-day mean (kPa)"),
+        plot_panels(era, fire, [("vpd_7d", "Vapour pressure deficit at 12 UTC, 7-day mean (kPa)"),
                                 ("swvl2", "Soil moisture 7-28 cm (m³/m³)"),
                                 ("rain_cum", "Rain since 1 May (mm)")],
-                    "ERA5-Land, mean over the burned area", fig_dir / "prefire_era5.png", markers=False)
+                    "weather from ERA5-Land, mean over the burned area", fig_dir / "prefire_era5.png", markers=False)
         summary = summary.join(in_window(era, fire["window"]).groupby("year").agg(
             vpd_kpa=("vpd_12utc_kpa", "mean"), t2m_12utc_c=("t2m_12utc_c", "mean"),
             swvl2=("swvl2", "mean"), rain_mm=("precip_mm", "sum")))

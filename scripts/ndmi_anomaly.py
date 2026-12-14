@@ -22,6 +22,7 @@ from pystac_client import Client
 from rasterio.features import geometry_mask, rasterize
 
 import fires
+from style import INK, fire_label
 
 from s2_timeseries import CRS, RESOLUTION, STAC_URL, load_indices, search_items
 
@@ -42,6 +43,27 @@ def ndmi(entries, geobox):
     """NDMI for one date, NaN where not clear."""
     ndmi, _, clear = load_indices(entries, geobox)
     return np.where(clear, ndmi, np.nan)
+
+
+def plot_map(anomaly, bounds, aoi, fire, subtitle, path):
+    """Brown = drier than usual, green = wetter."""
+    x0, y0, x1, y1 = bounds
+    fig, ax = plt.subplots(figsize=(8, 8 * (y1 - y0) / (x1 - x0) + 1.2))
+    im = ax.imshow(anomaly, cmap="BrBG", vmin=-0.1, vmax=0.1, extent=(x0, x1, y0, y1), interpolation="none")
+    gpd.GeoSeries([aoi]).boundary.plot(ax=ax, color=INK, lw=0.3)
+    ax.plot([x0, x0 + 10_000], [y0, y0], color=INK, lw=2, solid_capstyle="butt")  # 10 km scale bar (UTM metres)
+    ax.text(x0, y0 + 600, "10 km", va="bottom")
+    ax.set_axis_off()
+    ax.set_title(f"{fire_label(fire['name'])}: vegetation moisture before the fire", fontsize=12, pad=18)
+    ax.text(0, 1.01, subtitle, transform=ax.transAxes, color="#6b6b6b")
+    cbar = fig.colorbar(im, ax=ax, orientation="horizontal", shrink=0.45, pad=0.02, aspect=30, extend="both")
+    cbar.outline.set_visible(False)
+    cbar.set_label("NDMI anomaly", labelpad=2)
+    cbar.ax.text(0, 1.3, "drier than usual", transform=cbar.ax.transAxes, ha="left", color="#8c510a")
+    cbar.ax.text(1, 1.3, "wetter", transform=cbar.ax.transAxes, ha="right", color="#01665e")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path)
+    plt.close(fig)
 
 
 def main():
@@ -68,28 +90,17 @@ def main():
         baseline = np.nanmean([m for y, m in medians.items() if y != fire["year"]], axis=0)
     anomaly = np.where(aoi_mask, medians[fire["year"]] - baseline, np.nan).astype("float32")
 
-    # GeoTIFF for QGIS / the web map later
+    # GeoTIFF for QGIS / the web map
     tif = fire["processed"] / "ndmi_anomaly.tif"
     tif.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(tif, "w", driver="GTiff", height=anomaly.shape[0], width=anomaly.shape[1], count=1,
                        dtype="float32", crs=CRS, transform=geobox.affine, nodata=np.nan) as dst:
         dst.write(anomaly, 1)
 
-    # Map: brown = drier than usual, green = wetter
-    fig_dir = fire["reports"] / "figures"
-    fig_dir.mkdir(parents=True, exist_ok=True)
-    x0, y0, x1, y1 = geobox.boundingbox
-    fig, ax = plt.subplots(figsize=(7, 7))
-    im = ax.imshow(anomaly, cmap="BrBG", vmin=-0.1, vmax=0.1, extent=(x0, x1, y0, y1))
-    gpd.GeoSeries([aoi], crs=CRS).boundary.plot(ax=ax, color="#333333", lw=0.5)
-    ax.set_axis_off()
     others = [y for y in medians if y != fire["year"]]
-    ax.set_title(f"NDMI anomaly, {fire['window'][0]} to {fire['window'][1]}, "
-                 f"{fire['year']} vs {others[0]}-{others[-1]}", fontsize=10, loc="left")
-    fig.colorbar(im, ax=ax, shrink=0.6, label="NDMI difference")
-    fig.tight_layout()
-    fig.savefig(fig_dir / "ndmi_anomaly_map.png", dpi=200)
-    plt.close(fig)
+    w0, w1 = (pd.Timestamp(f"{fire['year']}-{d}") for d in fire["window"])
+    subtitle = f"{w0.day} {w0:%b} to {w1.day} {w1:%b %Y}, compared with the same days in {others[0]}-{others[-1]}"
+    plot_map(anomaly, geobox.boundingbox, aoi, fire, subtitle, fire["reports"] / "figures" / "ndmi_anomaly_map.png")
 
     if "severity" not in fire:
         return
