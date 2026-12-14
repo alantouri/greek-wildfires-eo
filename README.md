@@ -24,14 +24,14 @@ and how the burned area can be mapped afterwards, with attention to evaluation, 
 ## Reproduce
 
 Requires [uv](https://docs.astral.sh/uv/) and a free CDS account (API key in `~/.cdsapirc`).
-Download EMSN166 and EMSR605 into `data/raw/`, then:
+Download the Copernicus EMS products listed in `scripts/fires.py` into `data/raw/`, then, for each fire:
 
 ```
 uv sync
-uv run scripts/s2_timeseries.py --aoi <EMSN166 WildfireDEL geojson> --exclude <EMSR605 observedEventA json>
-uv run scripts/era5_land.py     --aoi <same> --exclude <same>
-uv run scripts/plot_prefire.py
-uv run scripts/ndmi_anomaly.py  --aoi <same> --exclude <same> --severity <EMSN166 WildfireGRA_dNBR geojson>
+uv run scripts/s2_timeseries.py --fire evros2023
+uv run scripts/era5_land.py     --fire evros2023
+uv run scripts/plot_prefire.py  --fire evros2023
+uv run scripts/ndmi_anomaly.py  --fire evros2023
 ```
 
 ## Results
@@ -48,10 +48,10 @@ Summer 2023 is compared with 2020–2022 over the area that later burned: the EM
 - **ERA5-Land:** values at 12:00 UTC (15:00 local), averaged over the 13 cells inside the area;
   vapour pressure deficit (VPD) from temperature and dewpoint.
 
-![NDMI and NDVI](reports/figures/prefire_ndmi_ndvi.png)
-![ERA5-Land](reports/figures/prefire_era5.png)
+![NDMI and NDVI](reports/evros2023/figures/prefire_ndmi_ndvi.png)
+![ERA5-Land](reports/evros2023/figures/prefire_era5.png)
 
-Means for 10 July – 18 August ([prefire_summary.csv](reports/prefire_summary.csv)):
+Means for 10 July – 18 August ([prefire_summary.csv](reports/evros2023/prefire_summary.csv)):
 
 | Year | S2 dates | NDMI | NDVI | VPD (kPa) | Rain since 1 May (mm) |
 |---|---|---|---|---|---|
@@ -69,7 +69,7 @@ Means for 10 July – 18 August ([prefire_summary.csv](reports/prefire_summary.c
 **Where was it drier, and did it burn more severely there?** Per pixel, the median NDMI of 10 July – 18 August 2023
 minus the mean of the same composite for 2020–2022, compared with the EMSN166 damage grades (from post-fire dNBR).
 
-![NDMI anomaly map](reports/figures/ndmi_anomaly_map.png)
+![NDMI anomaly map](reports/evros2023/figures/ndmi_anomaly_map.png)
 
 | EMSN166 damage grade | Pixels (20 m) | Mean NDMI anomaly | Share of pixels drier than 2020–22 |
 |---|---|---|---|

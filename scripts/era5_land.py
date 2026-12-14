@@ -1,7 +1,7 @@
-"""Daily ERA5-Land weather and soil moisture averaged over a polygon (May to mid-August).
+"""Daily ERA5-Land weather and soil moisture over a burned area, from May to the day before the fire.
 
 Usage:
-    uv run scripts/era5_land.py --aoi <polygon> [--exclude <polygon>] [--years 2023 2022]
+    uv run scripts/era5_land.py --fire evros2023
 
 Downloads two hours per day from the hourly dataset (needs a CDS key in ~/.cdsapirc):
 12:00 UTC for temperature, dewpoint and soil water; 00:00 UTC for precipitation,
@@ -19,9 +19,8 @@ import pandas as pd
 import shapely
 import xarray as xr
 
-YEARS = [2020, 2021, 2022, 2023]
-SEASON = ("05-01", "08-18")
-MONTHS = ["05", "06", "07", "08"]
+import fires
+
 DAYS = [f"{d:02d}" for d in range(1, 32)]
 BUFFER = 0.15  # degrees around the AOI
 VARIABLES = ["2m_temperature", "2m_dewpoint_temperature", "volumetric_soil_water_layer_1",
@@ -35,13 +34,13 @@ def read_aoi(aoi_path, exclude_path=None):
     return aoi
 
 
-def download(client, raw_dir, year, area):
+def download(client, raw_dir, year, months, area):
     target = raw_dir / f"hourly_{year}.download"
     if not target.exists():
         print(f"  requesting {year}")
         client.retrieve("reanalysis-era5-land", {
             "variable": VARIABLES,
-            "year": str(year), "month": MONTHS, "day": DAYS,
+            "year": str(year), "month": months, "day": DAYS,
             "time": ["00:00", "12:00"],
             "data_format": "netcdf",
             "download_format": "unarchived",
@@ -61,9 +60,12 @@ def open_download(path):
 
 
 def area_mean(ds, aoi):
-    """Mean over the grid cells whose centre lies inside the AOI."""
+    """Mean over the grid cells whose centre lies inside the AOI (or within 0.05 deg if none)."""
     lon, lat = np.meshgrid(ds["longitude"].values, ds["latitude"].values)
-    inside = xr.DataArray(shapely.contains_xy(aoi, lon, lat), dims=("latitude", "longitude"))
+    inside = shapely.contains_xy(aoi, lon, lat)
+    if not inside.any():  # small fires: use the cells near the AOI
+        inside = shapely.contains_xy(aoi.buffer(0.05), lon, lat)
+    inside = xr.DataArray(inside, dims=("latitude", "longitude"))
     return ds.where(inside).mean(dim=["latitude", "longitude"]), int(inside.sum())
 
 
@@ -95,29 +97,28 @@ def summer_table(path, aoi):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--aoi", required=True)
-    parser.add_argument("--exclude")
-    parser.add_argument("--years", type=int, nargs="+", default=YEARS)
-    parser.add_argument("--raw", default="data/raw/era5land")
-    parser.add_argument("--out", default="data/processed/era5land_daily.csv")
+    parser.add_argument("--fire", required=True, choices=fires.FIRES)
     args = parser.parse_args()
+    fire = fires.get(args.fire)
+    season = fire["season"]
+    months = [f"{m:02d}" for m in range(int(season[0][:2]), int(season[1][:2]) + 1)]
 
-    aoi = read_aoi(args.aoi, args.exclude)
+    aoi = read_aoi(fire["aoi"], fire.get("exclude"))
     w, s, e, n = aoi.bounds
     area = [round(v, 2) for v in (n + BUFFER, w - BUFFER, s - BUFFER, e + BUFFER)]  # N, W, S, E
 
-    raw_dir = Path(args.raw)
+    raw_dir = Path("data/raw/era5land") / fire["name"]
     raw_dir.mkdir(parents=True, exist_ok=True)
     client = cdsapi.Client()
 
     tables = []
-    for year in sorted(args.years):
-        tab = summer_table(download(client, raw_dir, year, area), aoi)
-        tab = tab[(tab["date"] >= f"{year}-{SEASON[0]}") & (tab["date"] <= f"{year}-{SEASON[1]}")]
+    for year in fire["years"]:
+        tab = summer_table(download(client, raw_dir, year, months, area), aoi)
+        tab = tab[(tab["date"] >= f"{year}-{season[0]}") & (tab["date"] <= f"{year}-{season[1]}")]
         print(f"{year}: {len(tab)} days, {tab['n_cells'].iloc[0]} cells")
         tables.append(tab)
 
-    out = Path(args.out)
+    out = fire["processed"] / "era5land_daily.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     pd.concat(tables).round(4).to_csv(out, index=False)
 
