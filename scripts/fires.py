@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import geopandas as gpd
 import pandas as pd
 
 EMSN166 = "data/raw/emsn166/Geospatial_data/Geojson/AOI01/P07WFR/EMSN166_STD_AOI01_P07WFR_"
@@ -29,8 +30,9 @@ FIRES = {
 }
 
 SEASON_START = "05-01"
-BASELINE_START = 2017  # first baseline year
+BASELINE_START = 2019  # NDMI in 2017-2018 shows a step down in all fires
 WINDOW_DAYS = 40  # last days before the fire, used for the comparison
+MIN_CLEAR = 0.85  # Sentinel-2 dates compared across years must be at least this clear
 
 
 def get(name):
@@ -45,3 +47,11 @@ def get(name):
     fire["processed"] = Path("data/processed") / name
     fire["reports"] = Path("reports") / name
     return fire
+
+
+def read_aoi(fire, crs):
+    """Burned area as one geometry, minus the exclusion area if any."""
+    aoi = gpd.read_file(fire["aoi"]).to_crs(crs).union_all()
+    if "exclude" in fire:
+        aoi = aoi.difference(gpd.read_file(fire["exclude"]).to_crs(crs).union_all())
+    return aoi

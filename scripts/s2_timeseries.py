@@ -27,13 +27,6 @@ BANDS = ["B04", "B8A", "B11", "SCL"]
 SCL_KEEP = [4, 5]  # vegetation, not vegetated
 
 
-def read_aoi(aoi_path, exclude_path=None):
-    aoi = gpd.read_file(aoi_path).to_crs(CRS).union_all()
-    if exclude_path:
-        aoi = aoi.difference(gpd.read_file(exclude_path).to_crs(CRS).union_all())
-    return aoi
-
-
 def search_items(catalog, bbox, year, season):
     """Return {date: [(baseline, item), ...]}, keeping the newest baseline per date and tile."""
     items = catalog.search(
@@ -56,35 +49,39 @@ def search_items(catalog, bbox, year, season):
     return dict(sorted(by_date.items()))
 
 
-def date_stats(date, entries, geobox, aoi_mask):
+def load_indices(entries, geobox):
+    """NDMI, NDVI and clear-pixel mask for one date, or None if tiles mix processing baselines."""
     baselines = {b >= 4.0 for b, _ in entries}
     if len(baselines) > 1:
-        print(f"  {date}: mixed processing baselines, skipped")
         return None
     offset = 1000 if baselines.pop() else 0  # baseline >= 04.00 adds 1000 to DN
 
-    ds = load([it for _, it in entries], bands=BANDS, geobox=geobox, groupby="solar_day", pool=8)
-    ds = ds.isel(time=0)
+    ds = load([it for _, it in entries], bands=BANDS, geobox=geobox, groupby="solar_day", pool=8).isel(time=0)
     red, nir, swir = ((ds[b].values.astype("float32") - offset) / 10000 for b in ["B04", "B8A", "B11"])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ndmi = (nir - swir) / (nir + swir)
+        ndvi = (nir - red) / (nir + red)
+    return ndmi, ndvi, np.isin(ds["SCL"].values, SCL_KEEP)
 
-    valid = aoi_mask & np.isin(ds["SCL"].values, SCL_KEEP)
+
+def date_stats(date, entries, geobox, aoi_mask):
+    indices = load_indices(entries, geobox)
+    if indices is None:
+        print(f"  {date}: mixed processing baselines, skipped")
+        return None
+    ndmi, ndvi, clear = indices
+
+    valid = aoi_mask & clear
     frac = valid.sum() / aoi_mask.sum()
     if frac < MIN_VALID_FRACTION:
         print(f"  {date}: only {frac:.0%} of AOI clear, skipped")
         return None
 
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ndmi = (nir - swir) / (nir + swir)
-        ndvi = (nir - red) / (nir + red)
-
     return {
         "date": pd.Timestamp(date),
-        "tiles": "+".join(sorted(it.properties["s2:mgrs_tile"] for _, it in entries)),
         "valid_fraction": round(float(frac), 3),
         "ndmi_mean": float(np.nanmean(ndmi[valid])),
-        "ndmi_median": float(np.nanmedian(ndmi[valid])),
         "ndvi_mean": float(np.nanmean(ndvi[valid])),
-        "ndvi_median": float(np.nanmedian(ndvi[valid])),
     }
 
 
@@ -95,12 +92,13 @@ def main():
     args = parser.parse_args()
     fire = fires.get(args.fire)
 
-    configure_rio(cloud_defaults=True)  
+    configure_rio(cloud_defaults=True)  # GDAL settings for remote COGs
+
     out = fire["processed"] / "s2_timeseries.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     done = set(pd.read_csv(out, parse_dates=["date"])["date"].dt.date) if out.exists() else set()
 
-    aoi = read_aoi(fire["aoi"], fire.get("exclude"))
+    aoi = fires.read_aoi(fire, CRS)
     geobox = GeoBox.from_bbox(aoi.bounds, crs=CRS, resolution=RESOLUTION)
     aoi_mask = geometry_mask([aoi], out_shape=geobox.shape, transform=geobox.affine, invert=True)
     bbox = gpd.GeoSeries([aoi], crs=CRS).to_crs(4326).total_bounds.tolist()

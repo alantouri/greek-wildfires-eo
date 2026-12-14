@@ -17,15 +17,14 @@ import pandas as pd
 import planetary_computer
 import rasterio
 from odc.geo.geobox import GeoBox
-from odc.stac import configure_rio, load
+from odc.stac import configure_rio
 from pystac_client import Client
 from rasterio.features import geometry_mask, rasterize
 
 import fires
 
-from s2_timeseries import BANDS, CRS, RESOLUTION, SCL_KEEP, STAC_URL, read_aoi, search_items
+from s2_timeseries import CRS, RESOLUTION, STAC_URL, load_indices, search_items
 
-MIN_FULL_FRACTION = 0.85
 SEVERITY = ["Negligible to slight damage", "Moderate damage", "High damage", "Destroyed"]
 
 
@@ -34,19 +33,15 @@ def composite_dates(fire):
     df = pd.read_csv(fire["processed"] / "s2_timeseries.csv", parse_dates=["date"])
     md = df["date"].dt.strftime("%m-%d")
     w = fire["window"]
-    df = df[(df["valid_fraction"] >= MIN_FULL_FRACTION) & (md >= w[0]) & (md <= w[1])]
+    df = df[(df["valid_fraction"] >= fires.MIN_CLEAR) & (md >= w[0]) & (md <= w[1])
+            & df["date"].dt.year.isin(fire["years"])]
     return df.groupby(df["date"].dt.year)["date"].apply(lambda s: set(s.dt.date)).to_dict()
 
 
 def ndmi(entries, geobox):
-    """NDMI for one date, NaN where SCL is not vegetation/bare soil."""
-    offset = 1000 if entries[0][0] >= 4.0 else 0
-    ds = load([it for _, it in entries], bands=BANDS, geobox=geobox, groupby="solar_day", pool=8).isel(time=0)
-    nir, swir = ((ds[b].values.astype("float32") - offset) / 10000 for b in ["B8A", "B11"])
-    with np.errstate(divide="ignore", invalid="ignore"):
-        out = (nir - swir) / (nir + swir)
-    out[~np.isin(ds["SCL"].values, SCL_KEEP)] = np.nan
-    return out
+    """NDMI for one date, NaN where not clear."""
+    ndmi, _, clear = load_indices(entries, geobox)
+    return np.where(clear, ndmi, np.nan)
 
 
 def main():
@@ -55,7 +50,7 @@ def main():
     fire = fires.get(parser.parse_args().fire)
 
     configure_rio(cloud_defaults=True)
-    aoi = read_aoi(fire["aoi"], fire.get("exclude"))
+    aoi = fires.read_aoi(fire, CRS)
     geobox = GeoBox.from_bbox(aoi.bounds, crs=CRS, resolution=RESOLUTION)
     aoi_mask = geometry_mask([aoi], out_shape=geobox.shape, transform=geobox.affine, invert=True)
     bbox = gpd.GeoSeries([aoi], crs=CRS).to_crs(4326).total_bounds.tolist()

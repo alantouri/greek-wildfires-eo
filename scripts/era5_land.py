@@ -9,11 +9,9 @@ which ERA5-Land accumulates from 00:00, so the value at 00:00 of day D+1 is the 
 """
 
 import argparse
-import zipfile
 from pathlib import Path
 
 import cdsapi
-import geopandas as gpd
 import numpy as np
 import pandas as pd
 import shapely
@@ -27,15 +25,8 @@ VARIABLES = ["2m_temperature", "2m_dewpoint_temperature", "volumetric_soil_water
              "volumetric_soil_water_layer_2", "total_precipitation"]
 
 
-def read_aoi(aoi_path, exclude_path=None):
-    aoi = gpd.read_file(aoi_path).to_crs(4326).union_all()
-    if exclude_path:
-        aoi = aoi.difference(gpd.read_file(exclude_path).to_crs(4326).union_all())
-    return aoi
-
-
 def download(client, raw_dir, year, months, area):
-    target = raw_dir / f"hourly_{year}.download"
+    target = raw_dir / f"hourly_{year}.nc"
     if not target.exists():
         print(f"  requesting {year}")
         client.retrieve("reanalysis-era5-land", {
@@ -47,16 +38,6 @@ def download(client, raw_dir, year, months, area):
             "area": area,
         }, str(target))
     return target
-
-
-def open_download(path):
-    """The CDS returns either one netCDF or a ZIP of netCDFs."""
-    if zipfile.is_zipfile(path):
-        folder = path.with_suffix("")
-        with zipfile.ZipFile(path) as z:
-            z.extractall(folder)
-        return xr.merge([xr.open_dataset(f) for f in sorted(folder.glob("*.nc"))], compat="override")
-    return xr.open_dataset(path)
 
 
 def area_mean(ds, aoi):
@@ -75,7 +56,7 @@ def saturation_vp(t_c):
 
 
 def summer_table(path, aoi):
-    ds, n_cells = area_mean(open_download(path), aoi)
+    ds, n_cells = area_mean(xr.open_dataset(path), aoi)
     tname = "valid_time" if "valid_time" in ds.dims else "time"
     df = ds.to_dataframe().reset_index().rename(columns={tname: "time"})
 
@@ -103,7 +84,7 @@ def main():
     season = fire["season"]
     months = [f"{m:02d}" for m in range(int(season[0][:2]), int(season[1][:2]) + 1)]
 
-    aoi = read_aoi(fire["aoi"], fire.get("exclude"))
+    aoi = fires.read_aoi(fire, 4326)
     w, s, e, n = aoi.bounds
     area = [round(v, 2) for v in (n + BUFFER, w - BUFFER, s - BUFFER, e + BUFFER)]  # N, W, S, E
 
