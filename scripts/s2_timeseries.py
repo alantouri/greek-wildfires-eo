@@ -20,10 +20,10 @@ import fires
 
 STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
 CRS = "EPSG:32635"  # UTM 35N, native CRS of tiles 35TLF/35TMF
-RESOLUTION = 20  # m, native resolution of B8A and B11
+RESOLUTION = 20  # m, native resolution of B8A, B11 and B12
 MAX_SCENE_CLOUD = 30  # %
 MIN_VALID_FRACTION = 0.3
-BANDS = ["B04", "B8A", "B11", "SCL"]
+BANDS = ["B04", "B8A", "B11", "B12"]  # red, narrow NIR, SWIR1, SWIR2
 SCL_KEEP = [4, 5]  # vegetation, not vegetated
 
 
@@ -49,19 +49,29 @@ def search_items(catalog, bbox, year, season):
     return dict(sorted(by_date.items()))
 
 
-def load_indices(entries, geobox):
-    """NDMI, NDVI and clear-pixel mask for one date, or None if tiles mix processing baselines."""
+def load_reflectance(entries, geobox):
+    """Surface reflectance of BANDS and clear-pixel mask for one date, or None if tiles mix processing baselines."""
     baselines = {b >= 4.0 for b, _ in entries}
     if len(baselines) > 1:
         return None
     offset = 1000 if baselines.pop() else 0  # baseline >= 04.00 adds 1000 to DN
 
-    ds = load([it for _, it in entries], bands=BANDS, geobox=geobox, groupby="solar_day", pool=8).isel(time=0)
-    red, nir, swir = ((ds[b].values.astype("float32") - offset) / 10000 for b in ["B04", "B8A", "B11"])
+    ds = load([it for _, it in entries], bands=BANDS + ["SCL"], geobox=geobox, groupby="solar_day", pool=8).isel(time=0)
+    bands = [(ds[b].values.astype("float32") - offset) / 10000 for b in BANDS]
+    return bands, np.isin(ds["SCL"].values, SCL_KEEP)
+
+
+def load_indices(entries, geobox):
+    """NDMI, NDVI, NBR and clear-pixel mask for one date, or None if tiles mix processing baselines."""
+    loaded = load_reflectance(entries, geobox)
+    if loaded is None:
+        return None
+    (red, nir, swir1, swir2), clear = loaded
     with np.errstate(divide="ignore", invalid="ignore"):
-        ndmi = (nir - swir) / (nir + swir)
+        ndmi = (nir - swir1) / (nir + swir1)
         ndvi = (nir - red) / (nir + red)
-    return ndmi, ndvi, np.isin(ds["SCL"].values, SCL_KEEP)
+        nbr = (nir - swir2) / (nir + swir2)
+    return ndmi, ndvi, nbr, clear
 
 
 def date_stats(date, entries, geobox, aoi_mask):
@@ -69,7 +79,7 @@ def date_stats(date, entries, geobox, aoi_mask):
     if indices is None:
         print(f"  {date}: mixed processing baselines, skipped")
         return None
-    ndmi, ndvi, clear = indices
+    ndmi, ndvi, _, clear = indices
 
     valid = aoi_mask & clear
     frac = valid.sum() / aoi_mask.sum()

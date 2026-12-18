@@ -5,7 +5,8 @@ Usage:
 
 For each year, the per-pixel median NDMI over the full-coverage dates of the pre-fire window
 (taken from s2_timeseries.csv). Anomaly = fire year minus the mean of the other years.
-The severity table is made only for fires with a damage-grade product.
+Pixels that burned between two of these windows (NBR drop) are left out, because their
+baseline is not comparable. The severity table is made only for fires with a damage-grade product.
 """
 
 import argparse
@@ -26,23 +27,35 @@ from style import INK, fire_label
 
 from s2_timeseries import CRS, RESOLUTION, STAC_URL, load_indices, search_items
 
+NBR_DROP = 0.27  # dNBR lower bound of moderate-low severity (Key & Benson 2006)
 SEVERITY = ["Negligible to slight damage", "Moderate damage", "High damage", "Destroyed"]
 
 
 def composite_dates(fire):
-    """Full-coverage dates in the window, grouped by year (same selection as plot_prefire.py)."""
+    """Full-coverage dates in the window, grouped by year (same selection as plot_prefire.py).
+
+    The year before the baseline is added only to detect fires that burned just before it."""
+    years = [fire["years"][0] - 1] + fire["years"]
     df = pd.read_csv(fire["processed"] / "s2_timeseries.csv", parse_dates=["date"])
     md = df["date"].dt.strftime("%m-%d")
     w = fire["window"]
     df = df[(df["valid_fraction"] >= fires.MIN_CLEAR) & (md >= w[0]) & (md <= w[1])
-            & df["date"].dt.year.isin(fire["years"])]
+            & df["date"].dt.year.isin(years)]
     return df.groupby(df["date"].dt.year)["date"].apply(lambda s: set(s.dt.date)).to_dict()
 
 
-def ndmi(entries, geobox):
-    """NDMI for one date, NaN where not clear."""
-    ndmi, _, clear = load_indices(entries, geobox)
-    return np.where(clear, ndmi, np.nan)
+def composite(dates, items, geobox):
+    """Per-pixel median NDMI and NBR over the clear observations of the given dates."""
+    ndmi, nbr = [], []
+    for d in sorted(dates):
+        indices = load_indices(items[d], geobox) if d in items else None
+        if indices is None:
+            continue
+        n, _, b, clear = indices
+        ndmi.append(np.where(clear, n, np.nan))
+        nbr.append(np.where(clear, b, np.nan))
+    with np.errstate(all="ignore"):
+        return np.nanmedian(ndmi, axis=0), np.nanmedian(nbr, axis=0), len(ndmi)
 
 
 def plot_map(anomaly, bounds, aoi, fire, subtitle, path):
@@ -78,17 +91,22 @@ def main():
     bbox = gpd.GeoSeries([aoi], crs=CRS).to_crs(4326).total_bounds.tolist()
     catalog = Client.open(STAC_URL, modifier=planetary_computer.sign_inplace)
 
-    medians = {}
+    medians, nbr = {}, {}
     for year, dates in sorted(composite_dates(fire).items()):
         items = search_items(catalog, bbox, year, fire["season"])
-        stack = [ndmi(items[d], geobox) for d in sorted(dates) if d in items]
-        with np.errstate(all="ignore"):
-            medians[year] = np.nanmedian(stack, axis=0)
-        print(f"{year}: median of {len(stack)} dates")
+        medians[year], nbr[year], n = composite(dates, items, geobox)
+        print(f"{year}: median of {n} dates")
 
+    # Burned between two consecutive windows: large NBR drop from one year to the next
+    years = sorted(nbr)
+    with np.errstate(invalid="ignore"):
+        burned = np.any([nbr[a] - nbr[b] > NBR_DROP for a, b in zip(years, years[1:])], axis=0)
+    print(f"Left out as burned before the fire: {(burned & aoi_mask).sum() / aoi_mask.sum():.1%} of the area")
+
+    medians = {y: m for y, m in medians.items() if y in fire["years"]}
     with np.errstate(all="ignore"):
         baseline = np.nanmean([m for y, m in medians.items() if y != fire["year"]], axis=0)
-    anomaly = np.where(aoi_mask, medians[fire["year"]] - baseline, np.nan).astype("float32")
+    anomaly = np.where(aoi_mask & ~burned, medians[fire["year"]] - baseline, np.nan).astype("float32")
 
     # GeoTIFF for QGIS / the web map
     tif = fire["processed"] / "ndmi_anomaly.tif"

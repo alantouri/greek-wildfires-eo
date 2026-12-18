@@ -1,0 +1,5 @@
+grade,pixels,rbr_median,rbr_p10,rbr_p90
+Negligible to slight damage,767962,0.188,0.066,0.319
+Moderate damage,553498,0.369,0.246,0.5
+High damage,870636,0.588,0.445,0.675
+Destroyed,114560,0.677,0.612,0.712
