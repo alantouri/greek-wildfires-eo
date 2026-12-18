@@ -13,7 +13,6 @@ The check against official damage grades is made only for fires that have them (
 import argparse
 
 import geopandas as gpd
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import planetary_computer
@@ -25,7 +24,6 @@ from rasterio.features import rasterize
 
 import fires
 from s2_timeseries import CRS, RESOLUTION, STAC_URL, load_indices, search_items
-from style import INK, fire_label
 
 MARGIN = 2000  # m around the burned area
 POST_DAYS = (30, 60)  # post-fire window, days after the fire started
@@ -43,24 +41,6 @@ def median_nbr(catalog, bbox, year, season, geobox):
     print(f"  {season[0]} to {season[1]}: {len(stack)} dates")
     with np.errstate(all="ignore"):
         return np.nanmedian(stack, axis=0)
-
-
-def plot_map(rbr, bounds, aoi, fire, path):
-    x0, y0, x1, y1 = bounds
-    fig, ax = plt.subplots(figsize=(8, 8 * (y1 - y0) / (x1 - x0) + 1.2))
-    im = ax.imshow(rbr, cmap="Oranges", vmin=0, vmax=0.5, extent=(x0, x1, y0, y1), interpolation="none")
-    gpd.GeoSeries([aoi]).boundary.plot(ax=ax, color=INK, lw=0.3)
-    ax.plot([x0, x0 + 10_000], [y0, y0], color=INK, lw=2, solid_capstyle="butt")  # 10 km scale bar
-    ax.text(x0, y0 + 600, "10 km", va="bottom")
-    ax.set_axis_off()
-    ax.set_title(f"{fire_label(fire['name'])}: burn severity", fontsize=12, pad=18)
-    ax.text(0, 1.01, "Sentinel-2 RBR, outline: Copernicus EMS burned area", transform=ax.transAxes, color="#6b6b6b")
-    cbar = fig.colorbar(im, ax=ax, orientation="horizontal", shrink=0.45, pad=0.02, aspect=30, extend="both")
-    cbar.outline.set_visible(False)
-    cbar.set_label("RBR", labelpad=2)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path)
-    plt.close(fig)
 
 
 def main():
@@ -85,7 +65,6 @@ def main():
     with rasterio.open(tif, "w", driver="GTiff", height=rbr.shape[0], width=rbr.shape[1], count=1,
                        dtype="float32", crs=CRS, transform=geobox.affine, nodata=np.nan) as dst:
         dst.write(rbr, 1)
-    plot_map(rbr, geobox.boundingbox, aoi, fire, fire["reports"] / "figures" / "rbr_map.png")
 
     if "severity" not in fire:
         return

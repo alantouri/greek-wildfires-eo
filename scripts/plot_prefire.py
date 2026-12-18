@@ -14,7 +14,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 import fires
-from style import BASE, FIRE, WINDOW, fire_label
+from style import FIRE, INK, MUTED, NEUTRAL, fire_label
 
 
 def add_calendar(df, year):
@@ -31,17 +31,17 @@ def plot_panels(df, fire, panels, title, path, markers):
     for ax, (col, label) in zip(axes, panels):
         data = df.dropna(subset=[col])
         base = sorted(y for y in data["year"].unique() if y != fire["year"])
-        ax.axvspan(w0, w1 + pd.Timedelta(days=1), color=WINDOW, lw=0)
+        ax.axvspan(w0, w1 + pd.Timedelta(days=1), color=NEUTRAL, lw=0)
         for year, g in data.groupby("year"):
             is_fire = year == fire["year"]
-            ax.plot(g["day"], g[col], color=FIRE if is_fire else BASE, lw=1.6 if is_fire else 0.5,
+            ax.plot(g["day"], g[col], color=FIRE if is_fire else INK, lw=1.6 if is_fire else 0.5,
                     marker="o" if markers else None, ms=2.5 if is_fire else 1.2, zorder=3 if is_fire else 2,
                     label=str(year) if is_fire else f"{base[0]}-{base[-1]}" if year == base[0] else None)
         ax.axvline(start, color=FIRE, lw=0.8, ls=(0, (2, 2)))
         ax.set_title(label)
     axes[0].text(start, 1.02, " fire starts", transform=axes[0].get_xaxis_transform(), color=FIRE, ha="center", va="bottom")
     axes[0].text(w0, 1.02, "compared window", transform=axes[0].get_xaxis_transform(),
-                 color="#a06a45", va="bottom", fontsize=8)
+                 color=MUTED, va="bottom", fontsize=8)
     axes[0].legend(loc="best", handlelength=1.5)
     fig.suptitle(f"{fire_label(fire['name'])}: {title}", x=0.01, ha="left", fontsize=12, fontweight="bold")
     axes[-1].xaxis.set_major_locator(mdates.MonthLocator())
